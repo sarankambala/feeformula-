@@ -1,42 +1,116 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   FilterX,
   Loader2,
   Search,
-  Upload,
 } from 'lucide-react';
 import FormulaRulePills from './components/FormulaRulePills';
 import DetailModal from './components/DetailModal';
-import { exportFilteredCSV, parseUploadedFile } from './utils/excelLoader';
+import SearchableSelect from './components/SearchableSelect';
+import { exportFilteredData } from './utils/excelLoader';
+
+const REVIEWS_STORAGE_KEY = 'apdpms_formula_reviews_v1';
+
+const REVIEW_STATUS_OPTIONS = [
+  { value: 'Pending Review', label: 'Pending Review', style: 'bg-slate-100 text-slate-700 border-slate-200' },
+  { value: 'Verified', label: 'Verified', style: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  { value: 'Clarification Needed', label: 'Clarification Needed', style: 'bg-amber-50 text-amber-800 border-amber-200' },
+  { value: 'Issue Found', label: 'Issue Found', style: 'bg-red-50 text-red-700 border-red-200' },
+];
+
+function getStatusStyle(status) {
+  return (
+    REVIEW_STATUS_OPTIONS.find((o) => o.value === status)?.style ||
+    REVIEW_STATUS_OPTIONS[0].style
+  );
+}
 
 export default function App() {
   const [records, setRecords] = useState([]);
   const [fieldCatalog, setFieldCatalog] = useState({});
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [sourceLabel, setSourceLabel] = useState('');
-  const [uploading, setUploading] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
 
   // Filters
   const [selectedUlb, setSelectedUlb] = useState('');
   const [selectedPayHead, setSelectedPayHead] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Pagination & Modal
+  // Persisted Review Status & Remarks per row
+  const [reviews, setReviews] = useState(() => {
+    try {
+      const saved = localStorage.getItem(REVIEWS_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Pagination, Modal & Download menu
   const [pageSize, setPageSize] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
   const [activeRecord, setActiveRecord] = useState(null);
+  const [downloadOpen, setDownloadOpen] = useState(false);
 
-  const fileInputRef = useRef(null);
+  const downloadMenuRef = useRef(null);
 
-  // ULB options sorted alphabetically for easy dropdown selection
-  const ulbOptions = useMemo(() => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(REVIEWS_STORAGE_KEY, JSON.stringify(reviews));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [reviews]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadInitial() {
+      try {
+        setLoading(true);
+        const res = await fetch('/data/formulas.json');
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading formulas.json`);
+        const json = await res.json();
+        if (cancelled) return;
+        if (Array.isArray(json)) {
+          setRecords(json);
+          setFieldCatalog({});
+        } else {
+          setRecords(json.records || []);
+          setFieldCatalog(json.fieldCatalog || {});
+        }
+      } catch (err) {
+        if (!cancelled) setLoadError(err.message || 'Failed to load formula data');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadInitial();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Close download dropdown when clicking outside
+  useEffect(() => {
+    function handleClickOutside(e) {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target)) {
+        setDownloadOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // ULB options formatted for SearchableSelect
+  const ulbSelectOptions = useMemo(() => {
     const map = new Map();
     for (const r of records) {
       if (!r.ulb) continue;
@@ -48,16 +122,31 @@ export default function App() {
         map.set(r.ulb, { name: r.ulb, orgCode: r.orgCode, count: 1 });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(map.values())
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((u) => ({
+        value: u.name,
+        label: u.name,
+        sublabel: u.orgCode ? `OrgCode: ${u.orgCode}` : 'No OrgCode',
+        count: u.count,
+      }));
   }, [records]);
 
-  // Pay Head options sorted alphabetically
-  const payHeadOptions = useMemo(() => {
-    const set = new Set();
+  // Pay Head options formatted for SearchableSelect
+  const payHeadSelectOptions = useMemo(() => {
+    const counts = new Map();
     for (const r of records) {
-      if (r.payHeadDesc) set.add(r.payHeadDesc);
+      if (r.payHeadDesc) {
+        counts.set(r.payHeadDesc, (counts.get(r.payHeadDesc) || 0) + 1);
+      }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, count]) => ({
+        value: name,
+        label: name,
+        count,
+      }));
   }, [records]);
 
   // Filtered records
@@ -67,6 +156,8 @@ export default function App() {
       if (selectedUlb && r.ulb !== selectedUlb) return false;
       if (selectedPayHead && r.payHeadDesc !== selectedPayHead) return false;
       if (q) {
+        const key = `${r.slno}_${r.formulaCode}`;
+        const rev = reviews[key];
         const hay = [
           r.slno,
           r.formulaCode,
@@ -76,6 +167,8 @@ export default function App() {
           r.orgCode || '',
           r.readableFormula,
           ...(r.fieldsUsed || []),
+          rev?.status || '',
+          rev?.remarks || '',
         ]
           .join(' ')
           .toLowerCase();
@@ -83,7 +176,7 @@ export default function App() {
       }
       return true;
     });
-  }, [records, selectedUlb, selectedPayHead, searchQuery]);
+  }, [records, selectedUlb, selectedPayHead, searchQuery, reviews]);
 
   // Reset to page 1 when filters change
   useEffect(() => {
@@ -106,96 +199,93 @@ export default function App() {
     setSearchQuery('');
   };
 
-  const processFile = async (file) => {
-    if (!file) return;
-    try {
-      setUploading(true);
-      setLoadError(null);
-      const parsed = await parseUploadedFile(file);
-      setRecords(parsed.records);
-      setFieldCatalog(parsed.fieldCatalog);
-      setSourceLabel(file.name);
-      clearFilters();
-    } catch (err) {
-      setLoadError(err.message || 'Failed to parse uploaded file');
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
+  const updateReview = (record, field, value) => {
+    const key = `${record.slno}_${record.formulaCode}`;
+    setReviews((prev) => ({
+      ...prev,
+      [key]: {
+        status: prev[key]?.status || 'Pending Review',
+        remarks: prev[key]?.remarks || '',
+        [field]: value,
+      },
+    }));
   };
 
-  const handleFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    processFile(file);
-  };
-
-  const handleDrop = (e) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    processFile(file);
+  const handleDownload = (format) => {
+    setDownloadOpen(false);
+    exportFilteredData(filteredRecords, format, reviews);
   };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Clean Top Header */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
-              APDPMS Fee Formula Explorer
+              APDPMS Fee Structure Directory
             </h1>
-            <p className="text-xs text-slate-500">
-              {records.length > 0 ? (
-                <span>
-                  File: <span className="font-medium text-slate-700">{sourceLabel}</span> ·{' '}
-                  {records.length.toLocaleString()} entries · {ulbOptions.length} ULBs ·{' '}
-                  {payHeadOptions.length} Pay Heads
-                </span>
-              ) : (
-                <span>Upload an APDPMS fee formula Excel (.xlsx) or CSV file to view</span>
-              )}
-            </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
+          {/* Download Dropdown */}
+          <div className="relative" ref={downloadMenuRef}>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:text-sm"
+              onClick={() => setDownloadOpen((o) => !o)}
+              disabled={loading || filteredRecords.length === 0}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-indigo-700 disabled:opacity-50 sm:text-sm"
             >
-              {uploading ? (
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-              ) : (
-                <Upload className="h-4 w-4 text-indigo-600" />
-              )}
-              <span>{records.length > 0 ? 'Upload New File' : 'Upload Excel / CSV'}</span>
+              <Download className="h-4 w-4" />
+              <span>Download</span>
+              <ChevronDown className="h-4 w-4 opacity-80" />
             </button>
-            {records.length > 0 && (
-              <button
-                type="button"
-                onClick={() => exportFilteredCSV(filteredRecords)}
-                disabled={filteredRecords.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 sm:text-sm"
-              >
-                <Download className="h-4 w-4" />
-                <span>Export CSV</span>
-              </button>
+
+            {downloadOpen && (
+              <div className="absolute right-0 z-30 mt-2 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg">
+                <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Export ({filteredRecords.length.toLocaleString()} rows)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDownload('xlsx')}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                  <div>
+                    <div className="font-medium">Excel (.xlsx)</div>
+                    <div className="text-[11px] text-slate-400">Modern Excel workbook</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownload('xls')}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                  <div>
+                    <div className="font-medium">Excel (.xls)</div>
+                    <div className="text-[11px] text-slate-400">Legacy Excel 97-2003</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownload('csv')}
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                >
+                  <FileText className="h-4 w-4 text-indigo-600" />
+                  <div>
+                    <div className="font-medium">CSV (.csv)</div>
+                    <div className="text-[11px] text-slate-400">Comma-separated values</div>
+                  </div>
+                </button>
+              </div>
             )}
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">
         {loadError && (
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -203,56 +293,14 @@ export default function App() {
           </div>
         )}
 
-        {records.length === 0 ? (
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-            onClick={() => !uploading && fileInputRef.current?.click()}
-            className={`mx-auto mt-10 flex max-w-xl cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-14 text-center transition-colors ${
-              isDragging
-                ? 'border-indigo-500 bg-indigo-50/60'
-                : 'border-slate-300 bg-white hover:border-indigo-400 hover:bg-slate-50/60'
-            }`}
-          >
-            {uploading ? (
-              <>
-                <Loader2 className="h-10 w-10 animate-spin text-indigo-600" />
-                <p className="mt-4 text-base font-semibold text-slate-900">
-                  Parsing fee formulas...
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Converting JSONLogic rules into readable format
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="rounded-full bg-indigo-50 p-3.5 text-indigo-600">
-                  <FileSpreadsheet className="h-8 w-8" />
-                </div>
-                <h2 className="mt-4 text-base font-bold text-slate-900">
-                  Upload Fee Formula Excel or CSV
-                </h2>
-                <p className="mt-1.5 max-w-md text-sm text-slate-500">
-                  Drag and drop your <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">.xlsx</code> or{' '}
-                  <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">.csv</code> file here, or click to browse.
-                </p>
-                <span className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-2xs hover:bg-indigo-700">
-                  <Upload className="h-4 w-4" />
-                  Select File
-                </span>
-                <p className="mt-4 text-xs text-slate-400">
-                  Processed locally in your browser — no data is sent to any server.
-                </p>
-              </>
-            )}
+        {loading ? (
+          <div className="flex h-64 flex-col items-center justify-center gap-3 text-slate-500">
+            <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+            <p className="text-sm font-medium">Loading fee information...</p>
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Simple Search & Filter Bar */}
+            {/* Search & Bounded Searchable Filter Bar */}
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
                 <div className="relative md:col-span-5">
@@ -261,40 +309,29 @@ export default function App() {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search ULB, Pay Head, Formula Code, or keyword..."
+                    placeholder="Search by ULB, Pay Head, Formula Code, or keyword..."
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                   />
                 </div>
 
                 <div className="md:col-span-3">
-                  <select
+                  <SearchableSelect
                     value={selectedUlb}
-                    onChange={(e) => setSelectedUlb(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  >
-                    <option value="">All ULBs ({ulbOptions.length})</option>
-                    {ulbOptions.map((u) => (
-                      <option key={u.name} value={u.name}>
-                        {u.name}
-                        {u.orgCode ? ` (${u.orgCode})` : ''} — {u.count}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedUlb}
+                    options={ulbSelectOptions}
+                    allLabel="Select ULB (All)"
+                    searchPlaceholder="Filter by ULB name or OrgCode..."
+                  />
                 </div>
 
                 <div className="md:col-span-3">
-                  <select
+                  <SearchableSelect
                     value={selectedPayHead}
-                    onChange={(e) => setSelectedPayHead(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  >
-                    <option value="">All Pay Heads ({payHeadOptions.length})</option>
-                    {payHeadOptions.map((ph) => (
-                      <option key={ph} value={ph}>
-                        {ph}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedPayHead}
+                    options={payHeadSelectOptions}
+                    allLabel="Select Pay Head (All)"
+                    searchPlaceholder="Filter by Pay Head..."
+                  />
                 </div>
 
                 <div className="flex items-center justify-end md:col-span-1">
@@ -308,8 +345,8 @@ export default function App() {
                       Clear
                     </button>
                   ) : (
-                    <span className="text-xs font-medium text-slate-400">
-                      {filteredRecords.length.toLocaleString()} rows
+                    <span className="whitespace-nowrap text-xs font-medium text-slate-500">
+                      {filteredRecords.length.toLocaleString()} Records
                     </span>
                   )}
                 </div>
@@ -340,70 +377,138 @@ export default function App() {
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                         <th className="w-16 whitespace-nowrap px-4 py-3">Sl.No</th>
-                        {!selectedUlb && <th className="w-56 px-4 py-3">ULB</th>}
-                        <th className="w-64 px-4 py-3">Pay Head &amp; Code</th>
-                        <th className="min-w-[400px] px-4 py-3">Fee Calculation</th>
+                        {!selectedUlb && <th className="w-48 px-4 py-3">ULB</th>}
+                        <th className="w-56 px-4 py-3">Pay Head &amp; Code</th>
+                        <th className="min-w-[340px] px-4 py-3">Fee Calculation</th>
+                        <th className="w-44 whitespace-nowrap px-4 py-3">Review Status</th>
+                        <th className="w-56 px-4 py-3">Remarks</th>
                         <th className="w-24 whitespace-nowrap px-4 py-3 text-right">Details</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/80">
-                      {paginatedRecords.map((r, idx) => (
-                        <tr
-                          key={`${r.slno}-${r.formulaCode}-${idx}`}
-                          onClick={() => setActiveRecord(r)}
-                          className="cursor-pointer transition-colors hover:bg-slate-50"
-                        >
-                          <td className="whitespace-nowrap px-4 py-4 align-top text-xs font-medium text-slate-500">
-                            {r.slno}
-                          </td>
-                          {!selectedUlb && (
+                      {paginatedRecords.map((r, idx) => {
+                        const rowKey = `${r.slno}_${r.formulaCode}`;
+                        const review = reviews[rowKey] || {
+                          status: 'Pending Review',
+                          remarks: '',
+                        };
+
+                        return (
+                          <tr
+                            key={`${rowKey}-${idx}`}
+                            onClick={() => setActiveRecord(r)}
+                            className="cursor-pointer transition-colors hover:bg-slate-50/80"
+                          >
+                            <td className="whitespace-nowrap px-4 py-4 align-top text-xs font-medium text-slate-500">
+                              {r.slno}
+                            </td>
+                            {!selectedUlb && (
+                              <td className="px-4 py-4 align-top">
+                                <div className="font-semibold text-slate-800">{r.ulb}</div>
+                                <div className="mt-0.5 text-xs text-slate-500">
+                                  {r.orgCode ? `OrgCode: ${r.orgCode}` : 'No OrgCode'}
+                                </div>
+                              </td>
+                            )}
                             <td className="px-4 py-4 align-top">
-                              <div className="font-semibold text-slate-800">{r.ulb}</div>
-                              <div className="mt-0.5 text-xs text-slate-500">
-                                {r.orgCode ? `OrgCode: ${r.orgCode}` : 'No OrgCode'}
+                              <div className="font-semibold text-slate-900">{r.payHeadDesc}</div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">
+                                  {r.formulaCode || '—'}
+                                </span>
+                                {r.parseError && (
+                                  <span
+                                    title="Source JSON was truncated or malformed"
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700"
+                                  >
+                                    <AlertTriangle className="h-3 w-3" />
+                                    Partial
+                                  </span>
+                                )}
                               </div>
                             </td>
-                          )}
-                          <td className="px-4 py-4 align-top">
-                            <div className="font-semibold text-slate-900">{r.payHeadDesc}</div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                              <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">
-                                {r.formulaCode || '—'}
-                              </span>
-                              {r.parseError && (
-                                <span
-                                  title="Source JSON was truncated or malformed"
-                                  className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700"
+                            <td className="px-4 py-4 align-top">
+                              <FormulaRulePills
+                                conditions={r.conditions}
+                                readableFormula={r.readableFormula}
+                                parseError={r.parseError}
+                                maxBranches={4}
+                              />
+                            </td>
+                            <td
+                              className="px-4 py-4 align-top"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <select
+                                value={review.status}
+                                onChange={(e) => updateReview(r, 'status', e.target.value)}
+                                className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20 ${getStatusStyle(
+                                  review.status
+                                )}`}
+                              >
+                                {REVIEW_STATUS_OPTIONS.map((opt) => (
+                                  <option
+                                    key={opt.value}
+                                    value={opt.value}
+                                    className="bg-white text-slate-800"
+                                  >
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td
+                              className="px-4 py-4 align-top"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {review.status === 'Clarification Needed' ||
+                              review.status === 'Issue Found' ? (
+                                <div
+                                  className={`rounded-lg border border-slate-200 bg-slate-50/70 transition-all focus-within:border-indigo-400 focus-within:bg-white focus-within:ring-2 focus-within:ring-indigo-500/15 ${
+                                    review.status === 'Issue Found'
+                                      ? 'border-l-2 border-l-red-500'
+                                      : 'border-l-2 border-l-amber-400'
+                                  }`}
                                 >
-                                  <AlertTriangle className="h-3 w-3" />
-                                  Partial
+                                  <textarea
+                                    rows={2}
+                                    value={review.remarks}
+                                    onChange={(e) => updateReview(r, 'remarks', e.target.value)}
+                                    placeholder={
+                                      review.status === 'Issue Found'
+                                        ? 'Specify issue details...'
+                                        : 'Specify clarification required...'
+                                    }
+                                    className="block w-full resize-none bg-transparent px-2.5 py-2 text-xs leading-relaxed text-slate-800 placeholder-slate-400 focus:outline-none"
+                                  />
+                                  {review.remarks.trim() && (
+                                    <div className="border-t border-slate-200/60 px-2.5 py-1 text-[10px] font-medium text-emerald-600">
+                                      Saved
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="inline-block py-1.5 text-xs text-slate-400">
+                                  {review.status === 'Verified' ? 'Verified · No remarks' : 'Not required'}
                                 </span>
                               )}
-                            </div>
-                          </td>
-                          <td className="px-4 py-4 align-top">
-                            <FormulaRulePills
-                              conditions={r.conditions}
-                              readableFormula={r.readableFormula}
-                              parseError={r.parseError}
-                              maxBranches={4}
-                            />
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-4 text-right align-top">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setActiveRecord(r);
-                              }}
-                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              View
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-4 text-right align-top">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveRecord(r);
+                                }}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                View
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

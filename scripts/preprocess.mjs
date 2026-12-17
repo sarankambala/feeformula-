@@ -6,7 +6,7 @@ import { extractFieldMetadata, parseFormulaRow } from '../src/utils/formulaParse
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const inputPath = path.join(rootDir, 'FEE FORMULA 17_12_26 N G.xlsx');
+const inputPath = path.join(rootDir, 'Data', 'FEE FORMULA 17_12_26 N G.xlsx');
 const outputDir = path.join(rootDir, 'public', 'data');
 const outputPath = path.join(outputDir, 'formulas.json');
 
@@ -28,10 +28,12 @@ function run() {
 
   const rawRows = XLSX.utils.sheet_to_json(sheet, { defval: null });
 
-  // Filter to valid data rows (must have at least Slno or NAME or PayHeadDesc)
-  const validRows = rawRows.filter(
-    (r) => r.Slno !== null || r.NAME !== null || r.PayHeadDesc !== null
-  );
+  // Filter to valid data rows (must have non-numeric ULB name and valid PayHeadDesc)
+  const validRows = rawRows.filter((r) => {
+    const name = r.NAME !== null && r.NAME !== undefined ? String(r.NAME).trim() : '';
+    if (!name || /^\d+$/.test(name)) return false;
+    return r.Slno !== null || r.PayHeadDesc !== null;
+  });
 
   // Pass 1: Build global field catalog from all valid FormulaData JSONs
   const globalCatalog = {

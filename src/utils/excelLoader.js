@@ -91,30 +91,62 @@ export async function parseUploadedFile(file) {
 }
 
 /**
- * Export filtered formula records to a clean CSV download.
+ * Build clean export rows from filtered formula records, including Review Status & Remarks.
  */
-export function exportFilteredCSV(records, filename = 'apdpms-fee-formulas.csv') {
-  const rows = records.map((r) => ({
-    Slno: r.slno,
-    ULB: r.ulb,
-    OrgCode: r.orgCode || '',
-    PayHeadID: r.payHeadId,
-    PayHeadDesc: r.payHeadDesc,
-    FormulaCode: r.formulaCode,
-    ReadableFormula: r.readableFormula,
-    InputFields: r.fieldsUsed.join('; '),
-    ParseError: r.parseError ? 'Yes' : 'No',
-  }));
+function buildExportRows(records, reviews = {}) {
+  return records.map((r) => {
+    const key = `${r.slno}_${r.formulaCode}`;
+    const rev = reviews[key] || {};
+    return {
+      Slno: r.slno,
+      ULB: r.ulb,
+      OrgCode: r.orgCode || '',
+      PayHeadID: r.payHeadId,
+      PayHeadDesc: r.payHeadDesc,
+      FormulaCode: r.formulaCode,
+      ReadableFormula: r.readableFormula,
+      InputFields: (r.fieldsUsed || []).join('; '),
+      ReviewStatus: rev.status || 'Pending Review',
+      Remarks: rev.remarks || '',
+      ParseError: r.parseError ? 'Yes' : 'No',
+    };
+  });
+}
 
+/**
+ * Export filtered formula records as CSV, XLSX, or XLS.
+ */
+export function exportFilteredData(
+  records,
+  format = 'csv',
+  reviews = {},
+  baseName = 'apdpms-fee-formulas'
+) {
+  const rows = buildExportRows(records, reviews);
   const worksheet = XLSX.utils.json_to_sheet(rows);
-  const csv = XLSX.utils.sheet_to_csv(worksheet);
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+
+  if (format === 'csv') {
+    const csv = XLSX.utils.sheet_to_csv(worksheet);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `${baseName}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return;
+  }
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Fee Formulas');
+  const bookType = format === 'xls' ? 'biff8' : 'xlsx';
+  const ext = format === 'xls' ? 'xls' : 'xlsx';
+  XLSX.writeFile(workbook, `${baseName}.${ext}`, { bookType });
+}
+
+export function exportFilteredCSV(records, filename = 'apdpms-fee-formulas.csv') {
+  const baseName = filename.replace(/\.csv$/i, '');
+  exportFilteredData(records, 'csv', baseName);
 }
