@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   FileText,
   FilterX,
   Loader2,
+  Save,
   Search,
 } from 'lucide-react';
 import FormulaRulePills from './components/FormulaRulePills';
@@ -60,6 +62,10 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState(1);
   const [activeRecord, setActiveRecord] = useState(null);
   const [downloadOpen, setDownloadOpen] = useState(false);
+  const [dirtyRows, setDirtyRows] = useState({});
+  const [savingRowKey, setSavingRowKey] = useState(null);
+  const [savedRowKey, setSavedRowKey] = useState(null);
+  const [syncMode, setSyncMode] = useState('unknown'); // 'unknown' | 'synced' | 'local-only'
 
   const downloadMenuRef = useRef(null);
 
@@ -76,9 +82,12 @@ export default function App() {
     async function loadInitial() {
       try {
         setLoading(true);
-        const res = await fetch('/data/formulas.json');
-        if (!res.ok) throw new Error(`HTTP ${res.status} loading formulas.json`);
-        const json = await res.json();
+        const [formulaRes, reviewsRes] = await Promise.all([
+          fetch('/data/formulas.json'),
+          fetch('/api/reviews').catch(() => null),
+        ]);
+        if (!formulaRes.ok) throw new Error(`HTTP ${formulaRes.status} loading formulas.json`);
+        const json = await formulaRes.json();
         if (cancelled) return;
         if (Array.isArray(json)) {
           setRecords(json);
@@ -86,6 +95,18 @@ export default function App() {
         } else {
           setRecords(json.records || []);
           setFieldCatalog(json.fieldCatalog || {});
+        }
+
+        if (reviewsRes && reviewsRes.ok) {
+          const revJson = await reviewsRes.json();
+          if (!cancelled) {
+            if (revJson?.synced && revJson.reviews) {
+              setReviews((prev) => ({ ...prev, ...revJson.reviews }));
+              setSyncMode('synced');
+            } else {
+              setSyncMode('local-only');
+            }
+          }
         }
       } catch (err) {
         if (!cancelled) setLoadError(err.message || 'Failed to load formula data');
@@ -253,16 +274,55 @@ export default function App() {
     setSearchQuery('');
   };
 
+  const saveRowReview = async (record) => {
+    const key = `${record.slno}_${record.formulaCode}`;
+    const entry = reviews[key] || {
+      status: 'Pending Review',
+      remarks: '',
+    };
+    try {
+      setSavingRowKey(key);
+      const res = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reviews: { [key]: entry } }),
+      });
+      const data = await res.json();
+      if (res.ok && data.synced) {
+        setReviews((prev) => ({ ...prev, ...(data.reviews || {}) }));
+        setSyncMode('synced');
+      } else {
+        setSyncMode('local-only');
+      }
+      setDirtyRows((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setSavedRowKey(key);
+      setTimeout(() => {
+        setSavedRowKey((curr) => (curr === key ? null : curr));
+      }, 2500);
+    } catch {
+      setSyncMode('local-only');
+    } finally {
+      setSavingRowKey(null);
+    }
+  };
+
   const updateReview = (record, field, value) => {
     const key = `${record.slno}_${record.formulaCode}`;
+    const updatedEntry = {
+      status: reviews[key]?.status || 'Pending Review',
+      remarks: reviews[key]?.remarks || '',
+      [field]: value,
+    };
+
     setReviews((prev) => ({
       ...prev,
-      [key]: {
-        status: prev[key]?.status || 'Pending Review',
-        remarks: prev[key]?.remarks || '',
-        [field]: value,
-      },
+      [key]: updatedEntry,
     }));
+    setDirtyRows((prev) => ({ ...prev, [key]: true }));
   };
 
   const handleDownload = (format) => {
@@ -282,58 +342,68 @@ export default function App() {
           </div>
 
           {/* Download Dropdown */}
-          <div className="relative" ref={downloadMenuRef}>
-            <button
-              type="button"
-              onClick={() => setDownloadOpen((o) => !o)}
-              disabled={loading || filteredRecords.length === 0}
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-indigo-700 disabled:opacity-50 sm:text-sm"
-            >
-              <Download className="h-4 w-4" />
-              <span>Download</span>
-              <ChevronDown className="h-4 w-4 opacity-80" />
-            </button>
-
-            {downloadOpen && (
-              <div className="absolute right-0 z-30 mt-2 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg">
-                <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Export ({filteredRecords.length.toLocaleString()} rows)
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleDownload('xlsx')}
-                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-                  <div>
-                    <div className="font-medium">Excel (.xlsx)</div>
-                    <div className="text-[11px] text-slate-400">Modern Excel workbook</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownload('xls')}
-                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-                  <div>
-                    <div className="font-medium">Excel (.xls)</div>
-                    <div className="text-[11px] text-slate-400">Legacy Excel 97-2003</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownload('csv')}
-                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
-                >
-                  <FileText className="h-4 w-4 text-indigo-600" />
-                  <div>
-                    <div className="font-medium">CSV (.csv)</div>
-                    <div className="text-[11px] text-slate-400">Comma-separated values</div>
-                  </div>
-                </button>
-              </div>
+          <div className="flex items-center gap-3">
+            {syncMode === 'local-only' && (
+              <span
+                title="Connect Upstash Redis / Vercel KV in Vercel Storage to sync across all browsers"
+                className="hidden text-xs font-medium text-amber-600 sm:inline"
+              >
+                Local mode (connect Vercel KV for cross-browser sync)
+              </span>
             )}
+            <div className="relative" ref={downloadMenuRef}>
+              <button
+                type="button"
+                onClick={() => setDownloadOpen((o) => !o)}
+                disabled={loading || filteredRecords.length === 0}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-indigo-700 disabled:opacity-50 sm:text-sm"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download</span>
+                <ChevronDown className="h-4 w-4 opacity-80" />
+              </button>
+
+              {downloadOpen && (
+                <div className="absolute right-0 z-30 mt-2 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg">
+                  <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Export ({filteredRecords.length.toLocaleString()} rows)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('xlsx')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                    <div>
+                      <div className="font-medium">Excel (.xlsx)</div>
+                      <div className="text-[11px] text-slate-400">Modern Excel workbook</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('xls')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                    <div>
+                      <div className="font-medium">Excel (.xls)</div>
+                      <div className="text-[11px] text-slate-400">Legacy Excel 97-2003</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('csv')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-sm text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    <FileText className="h-4 w-4 text-indigo-600" />
+                    <div>
+                      <div className="font-medium">CSV (.csv)</div>
+                      <div className="text-[11px] text-slate-400">Comma-separated values</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -449,7 +519,7 @@ export default function App() {
                         <th className="min-w-[340px] px-4 py-3">Fee Calculation</th>
                         <th className="w-44 whitespace-nowrap px-4 py-3">Review Status</th>
                         <th className="w-56 px-4 py-3">Remarks</th>
-                        <th className="w-24 whitespace-nowrap px-4 py-3 text-right">Details</th>
+                        <th className="w-28 whitespace-nowrap px-4 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200/80">
@@ -561,17 +631,47 @@ export default function App() {
                               )}
                             </td>
                             <td className="whitespace-nowrap px-4 py-4 text-right align-top">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setActiveRecord(r);
-                                }}
-                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50"
-                              >
-                                <Eye className="h-3.5 w-3.5" />
-                                View
-                              </button>
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    saveRowReview(r);
+                                  }}
+                                  disabled={savingRowKey === rowKey}
+                                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                                    dirtyRows[rowKey]
+                                      ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+                                      : savedRowKey === rowKey
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {savingRowKey === rowKey ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : savedRowKey === rowKey ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Save className="h-3.5 w-3.5" />
+                                  )}
+                                  {savingRowKey === rowKey
+                                    ? 'Saving'
+                                    : savedRowKey === rowKey
+                                      ? 'Saved'
+                                      : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setActiveRecord(r);
+                                  }}
+                                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  View
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );

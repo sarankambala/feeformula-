@@ -3,3 +3,4 @@ dist/
 .DS_Store
 *.local
 public/data/formulas.json
+Data/reviews.json
