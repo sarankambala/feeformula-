@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import FormulaRulePills, { formatReadableLines, humanizeConditionText } from './FormulaRulePills';
+import VisualFormulaTree from './VisualFormulaTree';
 
 export default function DetailModal({ record, fieldCatalog, onClose }) {
   const [activeTab, setActiveTab] = useState('breakdown');
@@ -157,18 +158,49 @@ export default function DetailModal({ record, fieldCatalog, onClose }) {
         <div className="custom-scrollbar flex-1 overflow-y-auto p-6">
           {activeTab === 'breakdown' && (
             <div className="space-y-6">
-              {/* Step-by-step Condition Code Block */}
+              {/* Metadata Summary Cards (matching live APDPMS header fields) */}
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 sm:grid-cols-3">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Payment Head
+                  </div>
+                  <div className="mt-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800">
+                    {record.payHeadDesc || '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Formula Code
+                  </div>
+                  <div className="mt-1 rounded-md border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-indigo-700">
+                    {record.formulaCode || '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    ULB / Authority
+                  </div>
+                  <div className="mt-1 truncate rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800" title={record.ulb}>
+                    {record.ulb}{record.orgCode ? ` (${record.orgCode})` : ''}
+                  </div>
+                </div>
+              </div>
+
+              {/* Visual Formula Tree (matches live APDPMS Rule Builder UI) */}
               <div>
                 <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Formula Logic ({record.conditions?.length || 0}{' '}
-                  {record.conditions?.length === 1 ? 'Rule' : 'Branches'})
+                  Formula Structure
                 </h3>
-                <FormulaRulePills
-                  conditions={record.conditions}
-                  readableFormula={record.readableFormula}
-                  parseError={record.parseError}
-                  maxBranches={0}
-                />
+                {record.rawLogic?.logic ? (
+                  <VisualFormulaTree rawLogic={record.rawLogic} fieldCatalog={fieldCatalog} />
+                ) : (
+                  <FormulaRulePills
+                    conditions={record.conditions}
+                    readableFormula={record.readableFormula}
+                    parseError={record.parseError}
+                    maxBranches={0}
+                  />
+                )}
               </div>
 
               {/* Input Variables & Decoded Values */}
