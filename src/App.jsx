@@ -79,13 +79,12 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    async function loadInitial() {
+
+    // 1. Load formulas immediately without waiting on remote reviews API
+    async function loadFormulas() {
       try {
         setLoading(true);
-        const [formulaRes, reviewsRes] = await Promise.all([
-          fetch('/data/formulas.json'),
-          fetch('/api/reviews').catch(() => null),
-        ]);
+        const formulaRes = await fetch('/data/formulas.json');
         if (!formulaRes.ok) throw new Error(`HTTP ${formulaRes.status} loading formulas.json`);
         const json = await formulaRes.json();
         if (cancelled) return;
@@ -96,25 +95,30 @@ export default function App() {
           setRecords(json.records || []);
           setFieldCatalog(json.fieldCatalog || {});
         }
-
-        if (reviewsRes && reviewsRes.ok) {
-          const revJson = await reviewsRes.json();
-          if (!cancelled) {
-            if (revJson?.synced && revJson.reviews) {
-              setReviews((prev) => ({ ...prev, ...revJson.reviews }));
-              setSyncMode('synced');
-            } else {
-              setSyncMode('local-only');
-            }
-          }
-        }
       } catch (err) {
         if (!cancelled) setLoadError(err.message || 'Failed to load formula data');
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
-    loadInitial();
+
+    // 2. Fetch shared reviews in the background so UI renders instantly
+    async function loadSharedReviews() {
+      try {
+        const reviewsRes = await fetch('/api/reviews');
+        if (reviewsRes.ok) {
+          const revJson = await reviewsRes.json();
+          if (!cancelled && revJson?.synced && revJson.reviews) {
+            setReviews((prev) => ({ ...prev, ...revJson.reviews }));
+          }
+        }
+      } catch {
+        // Ignore background sync errors
+      }
+    }
+
+    loadFormulas();
+    loadSharedReviews();
     return () => {
       cancelled = true;
     };
@@ -280,33 +284,26 @@ export default function App() {
       status: 'Pending Review',
       remarks: '',
     };
+
+    // Optimistic UI update: mark saved immediately for instant responsiveness
+    setDirtyRows((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setSavedRowKey(key);
+    setTimeout(() => {
+      setSavedRowKey((curr) => (curr === key ? null : curr));
+    }, 2000);
+
     try {
-      setSavingRowKey(key);
-      const res = await fetch('/api/reviews', {
+      await fetch('/api/reviews', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reviews: { [key]: entry } }),
       });
-      const data = await res.json();
-      if (res.ok && data.synced) {
-        setReviews((prev) => ({ ...prev, ...(data.reviews || {}) }));
-        setSyncMode('synced');
-      } else {
-        setSyncMode('local-only');
-      }
-      setDirtyRows((prev) => {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-      setSavedRowKey(key);
-      setTimeout(() => {
-        setSavedRowKey((curr) => (curr === key ? null : curr));
-      }, 2500);
     } catch {
-      setSyncMode('local-only');
-    } finally {
-      setSavingRowKey(null);
+      // Kept safely in localStorage if network request fails
     }
   };
 

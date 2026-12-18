@@ -1,14 +1,13 @@
 /**
- * Paste this into your Google Sheet: Extensions -> Apps Script
- * Sheet: https://docs.google.com/spreadsheets/d/1CJ-vi3nYbFz5YaMUPwynjQzjC71a245Rjne_OcG8bpI/edit
+ * Fast Google Apps Script for:
+ * https://docs.google.com/spreadsheets/d/1CJ-vi3nYbFz5YaMUPwynjQzjC71a245Rjne_OcG8bpI/edit
  *
- * Deploy -> New deployment -> Web app:
- *   - Execute as: Me
- *   - Who has access: Anyone
- * Copy the Web App URL and add it as GOOGLE_APPS_SCRIPT_URL in Vercel Environment Variables.
+ * Uses CacheService + batch range reads/writes so GET and POST complete quickly.
  */
 
 const SHEET_NAME = 'FEE FORMULA 17_12_26';
+const REVIEWS_CACHE_KEY = 'apdpms_reviews_cache_v1';
+const CACHE_TTL_SECONDS = 21600; // 6 hours
 
 function getOrCreateColumns(sheet) {
   const lastCol = Math.max(sheet.getLastColumn(), 1);
@@ -24,41 +23,64 @@ function getOrCreateColumns(sheet) {
     sheet.getRange(1, statusCol).setValue('Status');
   }
   if (remarksCol === 0) {
-    remarksCol = Math.max(lastCol + 1, statusCol) + (statusCol > lastCol ? 1 : 0);
-    if (remarksCol === statusCol) remarksCol = statusCol + 1;
+    remarksCol = statusCol + 1;
     sheet.getRange(1, remarksCol).setValue('Remarks');
   }
 
   return { slnoCol, formulaCodeCol, statusCol, remarksCol };
 }
 
-function doGet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
+function readReviewsFromSheet(sheet) {
   const { slnoCol, formulaCodeCol, statusCol, remarksCol } = getOrCreateColumns(sheet);
-
   const lastRow = sheet.getLastRow();
   const reviews = {};
+
   if (lastRow > 1) {
-    const maxCol = Math.max(slnoCol, formulaCodeCol, statusCol, remarksCol);
-    const values = sheet.getRange(2, 1, lastRow - 1, maxCol).getValues();
-    for (const row of values) {
-      const slno = String(row[slnoCol - 1] || '').trim();
-      const code = String(row[formulaCodeCol - 1] || '').trim();
-      const status = String(row[statusCol - 1] || '').trim();
-      const remarks = String(row[remarksCol - 1] || '').trim();
-      if (slno && (status || remarks)) {
-        reviews[`${slno}_${code}`] = {
-          status: status || 'Pending Review',
-          remarks,
-        };
+    const numRows = lastRow - 1;
+    const slnos = sheet.getRange(2, slnoCol, numRows, 1).getValues();
+    const codes = sheet.getRange(2, formulaCodeCol, numRows, 1).getValues();
+    const statuses = sheet.getRange(2, statusCol, numRows, 1).getValues();
+    const remarksList = sheet.getRange(2, remarksCol, numRows, 1).getValues();
+
+    for (let i = 0; i < numRows; i++) {
+      const status = String(statuses[i][0] || '').trim();
+      const remarks = String(remarksList[i][0] || '').trim();
+      if (status || remarks) {
+        const slno = String(slnos[i][0] || '').trim();
+        const code = String(codes[i][0] || '').trim();
+        if (slno) {
+          reviews[`${slno}_${code}`] = {
+            status: status || 'Pending Review',
+            remarks,
+          };
+        }
       }
     }
   }
+  return reviews;
+}
 
-  return ContentService.createTextOutput(
-    JSON.stringify({ synced: true, reviews })
-  ).setMimeType(ContentService.MimeType.JSON);
+function doGet() {
+  const cache = CacheService.getScriptCache();
+  const cached = cache.get(REVIEWS_CACHE_KEY);
+  if (cached) {
+    return ContentService.createTextOutput(cached).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
+  const reviews = readReviewsFromSheet(sheet);
+
+  const payload = JSON.stringify({ synced: true, reviews });
+  try {
+    if (payload.length < 95000) {
+      cache.put(REVIEWS_CACHE_KEY, payload, CACHE_TTL_SECONDS);
+    }
+  } catch (err) {
+    // Ignore cache size limits
+  }
+
+  return ContentService.createTextOutput(payload).setMimeType(ContentService.MimeType.JSON);
 }
 
 function doPost(e) {
@@ -71,22 +93,45 @@ function doPost(e) {
 
   const lastRow = sheet.getLastRow();
   if (lastRow > 1) {
-    const slnos = sheet.getRange(2, slnoCol, lastRow - 1, 1).getValues();
-    const codes = sheet.getRange(2, formulaCodeCol, lastRow - 1, 1).getValues();
+    const numRows = lastRow - 1;
+    const slnos = sheet.getRange(2, slnoCol, numRows, 1).getValues();
+    const codes = sheet.getRange(2, formulaCodeCol, numRows, 1).getValues();
 
     const rowMap = {};
-    for (let i = 0; i < slnos.length; i++) {
-      const key = `${String(slnos[i][0]).trim()}_${String(codes[i][0]).trim()}`;
-      rowMap[key] = i + 2;
+    for (let i = 0; i < numRows; i++) {
+      rowMap[`${String(slnos[i][0]).trim()}_${String(codes[i][0]).trim()}`] = i + 2;
     }
 
+    const adjacent = remarksCol === statusCol + 1;
     for (const [key, entry] of Object.entries(incoming)) {
       const rowNum = rowMap[key];
       if (rowNum) {
-        sheet.getRange(rowNum, statusCol).setValue(entry.status || 'Pending Review');
-        sheet.getRange(rowNum, remarksCol).setValue(entry.remarks || '');
+        const sVal = entry.status || 'Pending Review';
+        const rVal = entry.remarks || '';
+        if (adjacent) {
+          sheet.getRange(rowNum, statusCol, 1, 2).setValues([[sVal, rVal]]);
+        } else {
+          sheet.getRange(rowNum, statusCol).setValue(sVal);
+          sheet.getRange(rowNum, remarksCol).setValue(rVal);
+        }
       }
     }
+  }
+
+  // Update cache immediately so next GET is instant
+  const cache = CacheService.getScriptCache();
+  try {
+    const cached = cache.get(REVIEWS_CACHE_KEY);
+    const existing = cached ? JSON.parse(cached).reviews || {} : readReviewsFromSheet(sheet);
+    const merged = Object.assign({}, existing, incoming);
+    const out = JSON.stringify({ synced: true, reviews: merged });
+    if (out.length < 95000) {
+      cache.put(REVIEWS_CACHE_KEY, out, CACHE_TTL_SECONDS);
+    } else {
+      cache.remove(REVIEWS_CACHE_KEY);
+    }
+  } catch (err) {
+    cache.remove(REVIEWS_CACHE_KEY);
   }
 
   return ContentService.createTextOutput(
