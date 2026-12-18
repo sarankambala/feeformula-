@@ -1,6 +1,8 @@
 /**
  * Vercel Serverless Function: /api/reviews
- * Persists Review Status & Remarks across all browsers using Vercel KV / Upstash Redis REST API.
+ * Supports:
+ *  1. Google Sheets Apps Script Web App (GOOGLE_APPS_SCRIPT_URL) — reads & writes Status/Remarks directly in your Google Sheet
+ *  2. Upstash Redis / Vercel KV (KV_REST_API_URL / UPSTASH_REDIS_REST_URL)
  */
 
 const REDIS_KEY = 'apdpms_formula_reviews_v1';
@@ -38,11 +40,38 @@ async function redisSet(config, reviewsObj) {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
 
+  // 1. Google Sheets Apps Script backend (preferred if configured)
+  const appsScriptUrl = process.env.GOOGLE_APPS_SCRIPT_URL;
+  if (appsScriptUrl) {
+    try {
+      if (req.method === 'GET') {
+        const gsRes = await fetch(appsScriptUrl, { redirect: 'follow' });
+        const data = await gsRes.json();
+        return res.status(200).json({ synced: true, reviews: data.reviews || {} });
+      }
+      if (req.method === 'POST') {
+        const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+        const gsRes = await fetch(appsScriptUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reviews: body?.reviews || {} }),
+          redirect: 'follow',
+        });
+        const data = await gsRes.json();
+        return res.status(200).json({ synced: true, reviews: data.reviews || {} });
+      }
+      return res.status(405).json({ error: 'Method not allowed' });
+    } catch (err) {
+      return res.status(500).json({ synced: false, error: err.message });
+    }
+  }
+
+  // 2. Upstash Redis / Vercel KV fallback
   const config = getRedisConfig();
   if (!config) {
     return res.status(200).json({
       synced: false,
-      reason: 'Shared database not configured. Connect Upstash Redis / Vercel KV in Vercel Storage.',
+      reason: 'Shared database not configured.',
       reviews: {},
     });
   }
@@ -60,7 +89,6 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Invalid reviews payload' });
       }
 
-      // Merge incoming updates with existing server state so concurrent reviewers don't overwrite each other
       const existing = await redisGet(config);
       const merged = { ...existing, ...incoming };
       await redisSet(config, merged);

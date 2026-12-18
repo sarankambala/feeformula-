@@ -343,14 +343,6 @@ export default function App() {
 
           {/* Download Dropdown */}
           <div className="flex items-center gap-3">
-            {syncMode === 'local-only' && (
-              <span
-                title="Connect Upstash Redis / Vercel KV in Vercel Storage to sync across all browsers"
-                className="hidden text-xs font-medium text-amber-600 sm:inline"
-              >
-                Local mode (connect Vercel KV for cross-browser sync)
-              </span>
-            )}
             <div className="relative" ref={downloadMenuRef}>
               <button
                 type="button"

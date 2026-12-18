@@ -5,6 +5,7 @@ import {
   Code2,
   Copy,
   FileText,
+  GitBranch,
   ListChecks,
   X,
 } from 'lucide-react';
@@ -130,6 +131,18 @@ export default function DetailModal({ record, fieldCatalog, onClose }) {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('structure')}
+            className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
+              activeTab === 'structure'
+                ? 'border-indigo-600 text-indigo-600'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <GitBranch className="h-4 w-4" />
+            Formula Structure
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('copyable')}
             className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
               activeTab === 'copyable'
@@ -186,21 +199,18 @@ export default function DetailModal({ record, fieldCatalog, onClose }) {
                 </div>
               </div>
 
-              {/* Visual Formula Tree (matches live APDPMS Rule Builder UI) */}
+              {/* Clear Human-Readable Formula */}
               <div>
                 <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Formula Structure
+                  How This Fee Is Calculated ({record.conditions?.length || 0}{' '}
+                  {record.conditions?.length === 1 ? 'Rule' : 'Branches'})
                 </h3>
-                {record.rawLogic?.logic ? (
-                  <VisualFormulaTree rawLogic={record.rawLogic} fieldCatalog={fieldCatalog} />
-                ) : (
-                  <FormulaRulePills
-                    conditions={record.conditions}
-                    readableFormula={record.readableFormula}
-                    parseError={record.parseError}
-                    maxBranches={0}
-                  />
-                )}
+                <FormulaRulePills
+                  conditions={record.conditions}
+                  readableFormula={record.readableFormula}
+                  parseError={record.parseError}
+                  maxBranches={0}
+                />
               </div>
 
               {/* Input Variables & Decoded Values */}
@@ -249,6 +259,23 @@ export default function DetailModal({ record, fieldCatalog, onClose }) {
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {activeTab === 'structure' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-slate-600">
+                  Nested rule-builder tree matching the live APDPMS configuration layout.
+                </p>
+              </div>
+              {record.rawLogic?.logic ? (
+                <VisualFormulaTree rawLogic={record.rawLogic} fieldCatalog={fieldCatalog} />
+              ) : (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                  Visual tree unavailable for this entry ({record.readableFormula}).
+                </div>
+              )}
             </div>
           )}
 
