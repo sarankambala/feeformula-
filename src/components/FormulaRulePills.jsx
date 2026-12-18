@@ -148,6 +148,7 @@ export default function FormulaRulePills({
   readableFormula,
   parseError,
   maxBranches = 4,
+  onViewMore,
 }) {
   if (!conditions || conditions.length === 0) {
     return (
@@ -188,7 +189,17 @@ export default function FormulaRulePills({
         </div>
         {remainingLines > 0 && (
           <div className="mt-2 border-t border-slate-200/70 pt-1.5 font-sans text-xs font-medium text-indigo-600">
-            + {remainingLines} more lines (click View for full formula)
+            {onViewMore ? (
+              <button
+                type="button"
+                onClick={onViewMore}
+                className="cursor-pointer font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+              >
+                + {remainingLines} more lines (click to view full formula)
+              </button>
+            ) : (
+              <span>+ {remainingLines} more lines (click View for full formula)</span>
+            )}
           </div>
         )}
       </div>
@@ -260,7 +271,19 @@ export default function FormulaRulePills({
 
       {remaining > 0 && (
         <div className="mt-2 border-t border-slate-200/70 pt-1.5 font-sans text-xs font-medium text-indigo-600">
-          + {remaining} more {remaining === 1 ? 'branch' : 'branches'} (click View for full formula)
+          {onViewMore ? (
+            <button
+              type="button"
+              onClick={onViewMore}
+              className="cursor-pointer font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+            >
+              + {remaining} more {remaining === 1 ? 'branch' : 'branches'} (click to view full formula)
+            </button>
+          ) : (
+            <span>
+              + {remaining} more {remaining === 1 ? 'branch' : 'branches'} (click View for full formula)
+            </span>
+          )}
         </div>
       )}
     </div>

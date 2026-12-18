@@ -39,9 +39,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  // Filters
-  const [selectedUlb, setSelectedUlb] = useState('');
-  const [selectedPayHead, setSelectedPayHead] = useState('');
+  // Filters (multi-select arrays)
+  const [selectedUlbs, setSelectedUlbs] = useState([]);
+  const [selectedPayHeads, setSelectedPayHeads] = useState([]);
+  const [selectedStatuses, setSelectedStatuses] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Persisted Review Status & Remarks per row
@@ -109,17 +110,15 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // ULB options formatted for SearchableSelect
+  // ULB options formatted for SearchableSelect (no counts)
   const ulbSelectOptions = useMemo(() => {
     const map = new Map();
     for (const r of records) {
       if (!r.ulb) continue;
-      const existing = map.get(r.ulb);
-      if (existing) {
-        existing.count += 1;
-        if (!existing.orgCode && r.orgCode) existing.orgCode = r.orgCode;
-      } else {
-        map.set(r.ulb, { name: r.ulb, orgCode: r.orgCode, count: 1 });
+      if (!map.has(r.ulb)) {
+        map.set(r.ulb, { name: r.ulb, orgCode: r.orgCode });
+      } else if (!map.get(r.ulb).orgCode && r.orgCode) {
+        map.get(r.ulb).orgCode = r.orgCode;
       }
     }
     return Array.from(map.values())
@@ -128,36 +127,44 @@ export default function App() {
         value: u.name,
         label: u.name,
         sublabel: u.orgCode ? `OrgCode: ${u.orgCode}` : 'No OrgCode',
-        count: u.count,
       }));
   }, [records]);
 
-  // Pay Head options formatted for SearchableSelect
+  // Pay Head options scoped to selected ULBs if any, with no counts
   const payHeadSelectOptions = useMemo(() => {
-    const counts = new Map();
+    const set = new Set();
+    const ulbSet = selectedUlbs.length > 0 ? new Set(selectedUlbs) : null;
     for (const r of records) {
-      if (r.payHeadDesc) {
-        counts.set(r.payHeadDesc, (counts.get(r.payHeadDesc) || 0) + 1);
-      }
+      if (ulbSet && !ulbSet.has(r.ulb)) continue;
+      if (r.payHeadDesc) set.add(r.payHeadDesc);
     }
-    return Array.from(counts.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([name, count]) => ({
+    return Array.from(set)
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => ({
         value: name,
         label: name,
-        count,
       }));
-  }, [records]);
+  }, [records, selectedUlbs]);
 
-  // Filtered records
-  const filteredRecords = useMemo(() => {
+  // Review Status options with live counts (scoped to current ULB / Pay Head / Search filters)
+  const reviewStatusFilterOptions = useMemo(() => {
+    const counts = {
+      'Pending Review': 0,
+      Verified: 0,
+      'Clarification Needed': 0,
+      'Issue Found': 0,
+    };
     const q = searchQuery.trim().toLowerCase();
-    return records.filter((r) => {
-      if (selectedUlb && r.ulb !== selectedUlb) return false;
-      if (selectedPayHead && r.payHeadDesc !== selectedPayHead) return false;
+    const ulbSet = selectedUlbs.length > 0 ? new Set(selectedUlbs) : null;
+    const payHeadSet = selectedPayHeads.length > 0 ? new Set(selectedPayHeads) : null;
+
+    for (const r of records) {
+      if (ulbSet && !ulbSet.has(r.ulb)) continue;
+      if (payHeadSet && !payHeadSet.has(r.payHeadDesc)) continue;
+      const key = `${r.slno}_${r.formulaCode}`;
+      const rev = reviews[key];
+      const currentStatus = rev?.status || 'Pending Review';
       if (q) {
-        const key = `${r.slno}_${r.formulaCode}`;
-        const rev = reviews[key];
         const hay = [
           r.slno,
           r.formulaCode,
@@ -167,7 +174,50 @@ export default function App() {
           r.orgCode || '',
           r.readableFormula,
           ...(r.fieldsUsed || []),
-          rev?.status || '',
+          currentStatus,
+          rev?.remarks || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      counts[currentStatus] = (counts[currentStatus] || 0) + 1;
+    }
+
+    return REVIEW_STATUS_OPTIONS.map((opt) => ({
+      value: opt.value,
+      label: opt.label,
+      count: counts[opt.value] || 0,
+    }));
+  }, [records, selectedUlbs, selectedPayHeads, searchQuery, reviews]);
+
+  // Filtered records
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const ulbSet = selectedUlbs.length > 0 ? new Set(selectedUlbs) : null;
+    const payHeadSet = selectedPayHeads.length > 0 ? new Set(selectedPayHeads) : null;
+    const statusSet = selectedStatuses.length > 0 ? new Set(selectedStatuses) : null;
+
+    return records.filter((r) => {
+      if (ulbSet && !ulbSet.has(r.ulb)) return false;
+      if (payHeadSet && !payHeadSet.has(r.payHeadDesc)) return false;
+
+      const key = `${r.slno}_${r.formulaCode}`;
+      const rev = reviews[key];
+      const currentStatus = rev?.status || 'Pending Review';
+      if (statusSet && !statusSet.has(currentStatus)) return false;
+
+      if (q) {
+        const hay = [
+          r.slno,
+          r.formulaCode,
+          r.payHeadDesc,
+          r.payHeadId,
+          r.ulb,
+          r.orgCode || '',
+          r.readableFormula,
+          ...(r.fieldsUsed || []),
+          currentStatus,
           rev?.remarks || '',
         ]
           .join(' ')
@@ -176,12 +226,12 @@ export default function App() {
       }
       return true;
     });
-  }, [records, selectedUlb, selectedPayHead, searchQuery, reviews]);
+  }, [records, selectedUlbs, selectedPayHeads, selectedStatuses, searchQuery, reviews]);
 
   // Reset to page 1 when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedUlb, selectedPayHead, searchQuery, pageSize]);
+  }, [selectedUlbs, selectedPayHeads, selectedStatuses, searchQuery, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -191,11 +241,15 @@ export default function App() {
   }, [filteredRecords, safePage, pageSize]);
 
   const hasActiveFilters =
-    selectedUlb !== '' || selectedPayHead !== '' || searchQuery.trim() !== '';
+    selectedUlbs.length > 0 ||
+    selectedPayHeads.length > 0 ||
+    selectedStatuses.length > 0 ||
+    searchQuery.trim() !== '';
 
   const clearFilters = () => {
-    setSelectedUlb('');
-    setSelectedPayHead('');
+    setSelectedUlbs([]);
+    setSelectedPayHeads([]);
+    setSelectedStatuses([]);
     setSearchQuery('');
   };
 
@@ -300,10 +354,10 @@ export default function App() {
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Search & Bounded Searchable Filter Bar */}
+            {/* Search & Multi-Select Filter Bar */}
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-                <div className="relative md:col-span-5">
+                <div className="relative md:col-span-4">
                   <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                   <input
                     type="text"
@@ -316,21 +370,34 @@ export default function App() {
 
                 <div className="md:col-span-3">
                   <SearchableSelect
-                    value={selectedUlb}
-                    onChange={setSelectedUlb}
+                    value={selectedUlbs}
+                    onChange={setSelectedUlbs}
                     options={ulbSelectOptions}
                     allLabel="Select ULB (All)"
+                    selectedLabelSuffix="ULBs selected"
                     searchPlaceholder="Filter by ULB name or OrgCode..."
                   />
                 </div>
 
-                <div className="md:col-span-3">
+                <div className="md:col-span-2">
                   <SearchableSelect
-                    value={selectedPayHead}
-                    onChange={setSelectedPayHead}
+                    value={selectedPayHeads}
+                    onChange={setSelectedPayHeads}
                     options={payHeadSelectOptions}
                     allLabel="Select Pay Head (All)"
+                    selectedLabelSuffix="Pay Heads selected"
                     searchPlaceholder="Filter by Pay Head..."
+                  />
+                </div>
+
+                <div className="md:col-span-2">
+                  <SearchableSelect
+                    value={selectedStatuses}
+                    onChange={setSelectedStatuses}
+                    options={reviewStatusFilterOptions}
+                    allLabel="Review Status (All)"
+                    selectedLabelSuffix="Statuses selected"
+                    searchPlaceholder="Filter by Review Status..."
                   />
                 </div>
 
@@ -377,7 +444,7 @@ export default function App() {
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                         <th className="w-16 whitespace-nowrap px-4 py-3">Sl.No</th>
-                        {!selectedUlb && <th className="w-48 px-4 py-3">ULB</th>}
+                        {selectedUlbs.length !== 1 && <th className="w-48 px-4 py-3">ULB</th>}
                         <th className="w-56 px-4 py-3">Pay Head &amp; Code</th>
                         <th className="min-w-[340px] px-4 py-3">Fee Calculation</th>
                         <th className="w-44 whitespace-nowrap px-4 py-3">Review Status</th>
@@ -396,13 +463,12 @@ export default function App() {
                         return (
                           <tr
                             key={`${rowKey}-${idx}`}
-                            onClick={() => setActiveRecord(r)}
-                            className="cursor-pointer transition-colors hover:bg-slate-50/80"
+                            className="transition-colors hover:bg-slate-50/70"
                           >
                             <td className="whitespace-nowrap px-4 py-4 align-top text-xs font-medium text-slate-500">
                               {r.slno}
                             </td>
-                            {!selectedUlb && (
+                            {selectedUlbs.length !== 1 && (
                               <td className="px-4 py-4 align-top">
                                 <div className="font-semibold text-slate-800">{r.ulb}</div>
                                 <div className="mt-0.5 text-xs text-slate-500">
@@ -433,6 +499,7 @@ export default function App() {
                                 readableFormula={r.readableFormula}
                                 parseError={r.parseError}
                                 maxBranches={4}
+                                onViewMore={() => setActiveRecord(r)}
                               />
                             </td>
                             <td
