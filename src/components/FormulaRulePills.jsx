@@ -35,13 +35,28 @@ export function formatReadableLines(rawText) {
       return;
     }
 
-    // Split top-level branches separated by " | " (outside parentheses)
+    // 1. Split top-level branches separated by " | " (outside parentheses) FIRST
     const branches = splitTopLevelPipe(trimmed);
     if (branches.length > 1) {
       for (const b of branches) {
         processBranch(b.trim(), indent);
       }
       return;
+    }
+
+    // 2. Handle "... AND (IF ...)" or "... OR (IF ...)" where an outer logical group wraps nested IF branches
+    if (!trimmed.startsWith('IF ') && !trimmed.startsWith('ELSE IF ') && !trimmed.startsWith('ELSE ')) {
+      const nestedLogical = splitOuterLogicalWithIf(trimmed);
+      if (nestedLogical) {
+        for (const part of nestedLogical) {
+          if (part.prefix) {
+            lines.push({ indent, keyword: part.prefix, text: part.text });
+          } else {
+            processExpr(part.text, indent + (part.indentOffset || 0));
+          }
+        }
+        return;
+      }
     }
 
     processBranch(trimmed, indent);
@@ -123,6 +138,56 @@ function findTopLevelThen(str) {
   return -1;
 }
 
+/**
+ * Split top-level `AND` / `OR` expressions that contain nested `(IF ...)` blocks
+ * so each condition and nested IF branch renders on its own clean indented line.
+ */
+function splitOuterLogicalWithIf(str) {
+  if (!str.includes('IF ')) return null;
+  const tokens = [];
+  let depth = 0;
+  let start = 0;
+  let foundTopOp = false;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      if (str.slice(i, i + 5) === ' AND ') {
+        tokens.push({ op: tokens.length === 0 ? null : tokens[tokens.length - 1].nextOp, chunk: str.slice(start, i).trim(), nextOp: 'AND' });
+        start = i + 5;
+        i += 4;
+        foundTopOp = true;
+      } else if (str.slice(i, i + 4) === ' OR ') {
+        tokens.push({ op: tokens.length === 0 ? null : tokens[tokens.length - 1].nextOp, chunk: str.slice(start, i).trim(), nextOp: 'OR' });
+        start = i + 4;
+        i += 3;
+        foundTopOp = true;
+      }
+    }
+  }
+
+  if (!foundTopOp) return null;
+  tokens.push({ op: tokens[tokens.length - 1].nextOp, chunk: str.slice(start).trim(), nextOp: null });
+
+  const result = [];
+  for (let i = 0; i < tokens.length; i++) {
+    let chunk = tokens[i].chunk;
+    const prefix = tokens[i].op;
+    if (chunk.startsWith('(') && chunk.endsWith(')')) {
+      chunk = chunk.slice(1, -1).trim();
+    }
+    if (chunk.includes('IF ')) {
+      if (prefix) result.push({ prefix, text: '' });
+      result.push({ prefix: null, text: chunk, indentOffset: prefix ? 1 : 0 });
+    } else {
+      result.push({ prefix: prefix || 'WHEN', text: chunk });
+    }
+  }
+  return result;
+}
+
 function getKeywordClass(keyword) {
   switch (keyword) {
     case 'IF':
@@ -134,9 +199,72 @@ function getKeywordClass(keyword) {
       return 'font-bold text-slate-600';
     case 'SUM OVER':
       return 'font-bold text-purple-700';
+    case 'AND':
+    case 'OR':
+    case 'WHEN':
+      return 'font-bold text-purple-700';
     default:
       return '';
   }
+}
+
+/**
+ * Split a condition string by top-level AND / OR so each condition renders on its own clean line.
+ */
+function splitConditionParts(condStr) {
+  if (!condStr) return [];
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  let pendingOp = null;
+
+  for (let i = 0; i < condStr.length; i++) {
+    const ch = condStr[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      if (condStr.slice(i, i + 5) === ' AND ') {
+        parts.push({ op: pendingOp, text: condStr.slice(start, i).trim() });
+        pendingOp = 'AND';
+        start = i + 5;
+        i += 4;
+      } else if (condStr.slice(i, i + 4) === ' OR ') {
+        parts.push({ op: pendingOp, text: condStr.slice(start, i).trim() });
+        pendingOp = 'OR';
+        start = i + 4;
+        i += 3;
+      }
+    }
+  }
+  parts.push({ op: pendingOp, text: condStr.slice(start).trim() });
+  return parts;
+}
+
+function ConditionBlock({ keyword, condStr }) {
+  const parts = splitConditionParts(condStr);
+  if (parts.length <= 1) {
+    return (
+      <div>
+        <span className="font-bold text-blue-700">{keyword} </span>
+        <span className="text-slate-800">{condStr}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-0.5">
+      <div>
+        <span className="font-bold text-blue-700">{keyword} </span>
+        <span className="text-slate-800">{parts[0].text}</span>
+      </div>
+      {parts.slice(1).map((p, idx) => (
+        <div key={idx} className="pl-4">
+          <span className="font-bold text-purple-700">{p.op} </span>
+          <span className="text-slate-800">{p.text}</span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /**
@@ -176,14 +304,20 @@ export default function FormulaRulePills({
         <div className="space-y-0.5">
           {visibleLines.map((line, idx) => (
             <div key={idx} style={{ paddingLeft: `${line.indent * 16}px` }}>
-              {line.keyword && (
-                <span className={`${getKeywordClass(line.keyword)} mr-1.5`}>
-                  {line.keyword}
-                </span>
+              {line.keyword === 'IF' || line.keyword === 'ELSE IF' ? (
+                <ConditionBlock keyword={line.keyword} condStr={line.text} />
+              ) : (
+                <>
+                  {line.keyword && (
+                    <span className={`${getKeywordClass(line.keyword)} mr-1.5`}>
+                      {line.keyword}
+                    </span>
+                  )}
+                  <span className={line.isResult ? 'font-semibold text-slate-900' : 'text-slate-800'}>
+                    {line.text}
+                  </span>
+                </>
               )}
-              <span className={line.isResult ? 'font-semibold text-slate-900' : 'text-slate-800'}>
-                {line.text}
-              </span>
             </div>
           ))}
         </div>
@@ -239,10 +373,7 @@ export default function FormulaRulePills({
 
           return (
             <div key={idx} className={idx > 0 ? 'border-t border-slate-200/70 pt-1.5' : ''}>
-              <div>
-                <span className="font-bold text-blue-700">{branch.type} </span>
-                <span className="text-slate-800">{condText}</span>
-              </div>
+              <ConditionBlock keyword={branch.type} condStr={condText} />
               <div className="pl-4 space-y-0.5">
                 {resLines.length === 1 && !resLines[0].keyword ? (
                   <div>
@@ -252,14 +383,20 @@ export default function FormulaRulePills({
                 ) : (
                   resLines.map((line, lIdx) => (
                     <div key={lIdx} style={{ paddingLeft: `${line.indent * 16}px` }}>
-                      {line.keyword && (
-                        <span className={`${getKeywordClass(line.keyword)} mr-1.5`}>
-                          {line.keyword}
-                        </span>
+                      {line.keyword === 'IF' || line.keyword === 'ELSE IF' ? (
+                        <ConditionBlock keyword={line.keyword} condStr={line.text} />
+                      ) : (
+                        <>
+                          {line.keyword && (
+                            <span className={`${getKeywordClass(line.keyword)} mr-1.5`}>
+                              {line.keyword}
+                            </span>
+                          )}
+                          <span className={line.isResult ? 'font-semibold text-slate-900' : 'text-slate-800'}>
+                            {line.text}
+                          </span>
+                        </>
                       )}
-                      <span className={line.isResult ? 'font-semibold text-slate-900' : 'text-slate-800'}>
-                        {line.text}
-                      </span>
                     </div>
                   ))
                 )}

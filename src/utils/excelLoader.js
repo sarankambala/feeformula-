@@ -91,26 +91,20 @@ export async function parseUploadedFile(file) {
 }
 
 /**
- * Build clean export rows from filtered formula records, including Review Status & Remarks.
+ * Build clean export rows from filtered formula records.
  */
-function buildExportRows(records, reviews = {}) {
-  return records.map((r) => {
-    const key = `${r.slno}_${r.formulaCode}`;
-    const rev = reviews[key] || {};
-    return {
-      Slno: r.slno,
-      ULB: r.ulb,
-      OrgCode: r.orgCode || '',
-      PayHeadID: r.payHeadId,
-      PayHeadDesc: r.payHeadDesc,
-      FormulaCode: r.formulaCode,
-      ReadableFormula: r.readableFormula,
-      InputFields: (r.fieldsUsed || []).join('; '),
-      ReviewStatus: rev.status || 'Pending Review',
-      Remarks: rev.remarks || '',
-      ParseError: r.parseError ? 'Yes' : 'No',
-    };
-  });
+function buildExportRows(records) {
+  return records.map((r) => ({
+    Slno: r.slno,
+    ULB: r.ulb,
+    OrgCode: r.orgCode || '',
+    PayHeadID: r.payHeadId,
+    PayHeadDesc: r.payHeadDesc,
+    FormulaCode: r.formulaCode,
+    ReadableFormula: r.readableFormula,
+    InputFields: (r.fieldsUsed || []).join('; '),
+    ParseError: r.parseError ? 'Yes' : 'No',
+  }));
 }
 
 /**
@@ -119,10 +113,9 @@ function buildExportRows(records, reviews = {}) {
 export function exportFilteredData(
   records,
   format = 'csv',
-  reviews = {},
   baseName = 'apdpms-fee-formulas'
 ) {
-  const rows = buildExportRows(records, reviews);
+  const rows = buildExportRows(records);
   const worksheet = XLSX.utils.json_to_sheet(rows);
 
   if (format === 'csv') {

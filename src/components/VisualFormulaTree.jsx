@@ -183,6 +183,9 @@ function TreeNode({ node, byField, isResult = false }) {
 
   // IF / ELSE IF / ELSE
   if (op === 'if' && Array.isArray(args)) {
+    if (args.length === 1) {
+      return <TreeNode node={args[0]} byField={byField} isResult={isResult} />;
+    }
     const pairs = [];
     let elseNode = null;
     for (let i = 0; i < args.length; i += 2) {
@@ -272,6 +275,19 @@ function TreeNode({ node, byField, isResult = false }) {
 
   // Comparisons (==, !=, <=, >=, <, >)
   if (['==', '===', '!=', '!==', '<=', '>=', '<', '>'].includes(op) && Array.isArray(args)) {
+    if ((op === '<=' || op === '<') && args.length === 3) {
+      const [minVal, midNode, maxVal] = args;
+      const midField = getVarName(midNode);
+      const midLabel = midField ? resolveFieldLabel(midField, byField) : formatSimpleExpr(midNode, byField);
+      return (
+        <StatementRow
+          left={midLabel}
+          op={op === '<=' ? 'Between' : `${op} ... ${op}`}
+          right={`${formatSimpleExpr(minVal, byField)} and ${formatSimpleExpr(maxVal, byField)}`}
+        />
+      );
+    }
+
     const [lhs, rhs] = args;
     const lhsField = getVarName(lhs);
     const rhsField = getVarName(rhs);

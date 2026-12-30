@@ -190,6 +190,18 @@ export function formatLogicNode(node, ctx, parentOp = null) {
   };
 
   if (cmpMap[op] && Array.isArray(args) && args.length >= 2) {
+    // Handle JSONLogic 3-argument Between: {"<=": [min, var, max]} or {"<": [min, var, max]}
+    if ((op === '<=' || op === '<') && args.length === 3) {
+      const [minVal, midNode, maxVal] = args;
+      const midStr = formatLogicNode(midNode, ctx, op);
+      const minStr = formatLogicNode(minVal, ctx, op);
+      const maxStr = formatLogicNode(maxVal, ctx, op);
+      if (op === '<=') {
+        return `${midStr} Between ${minStr} and ${maxStr}`;
+      }
+      return `${minStr} < ${midStr} < ${maxStr}`;
+    }
+
     const [lhs, rhs] = args;
     const lhsField = getVarNameFromNode(lhs);
     const rhsField = getVarNameFromNode(rhs);
@@ -280,6 +292,23 @@ export function extractIfBranches(node, ctx, isElseIf = false) {
     return [];
   }
   const args = node.if;
+  if (args.length === 0) return [];
+
+  // A 1-element `if` array is not an ELSE branch; unwrap the single expression
+  if (args.length === 1) {
+    const onlyNode = args[0];
+    if (onlyNode && typeof onlyNode === 'object' && Array.isArray(onlyNode.if)) {
+      return extractIfBranches(onlyNode, ctx, isElseIf);
+    }
+    return [
+      {
+        type: 'FORMULA',
+        condition: null,
+        result: formatLogicNode(onlyNode, ctx, 'if'),
+      },
+    ];
+  }
+
   const branches = [];
 
   for (let i = 0; i < args.length; i += 2) {
